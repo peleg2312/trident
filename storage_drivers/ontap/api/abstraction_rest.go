@@ -2023,37 +2023,45 @@ func (d OntapAPIREST) SnapshotDeleteByNameAndStyle(
 	snapshotUUID := *snapshot.UUID
 
 	// DELETE the snapshot
-	snapshotDeleteResult, err := d.api.SnapshotDelete(ctx, sourceVolumeUUID, snapshotUUID)
+	snapshotDeleted, snapshotDeleteAccepted, err := d.api.SnapshotDelete(ctx, sourceVolumeUUID, snapshotUUID)
 	if err != nil {
-		return fmt.Errorf("error while deleting snapshot; %v", err)
+		return getSnapshotDeleteError(ctx, err, snapshotName, sourceVolume)
 	}
-	if snapshotDeleteResult == nil {
+	if snapshotDeleted != nil {
+		return nil
+	}
+	if snapshotDeleteAccepted == nil {
 		return fmt.Errorf("error while deleting snapshot: %v", snapshotName)
 	}
 
 	// check snapshot delete job status
-	jobLink := getGenericJobLinkFromSnapshotJobLink(snapshotDeleteResult.Payload)
+	jobLink := getGenericJobLinkFromSnapshotJobLink(snapshotDeleteAccepted.Payload)
 	if snapshotDeleteErr := d.api.PollJobStatus(ctx, jobLink); snapshotDeleteErr != nil {
-		Logc(ctx).Debugf("Could not delete the snapshot, going to check if it's busy; error was: %v", snapshotDeleteErr)
-		if restErr, ok := snapshotDeleteErr.(RestError); ok {
-			Logc(ctx).Debugf("restErr: %v", restErr)
-			Logc(ctx).Debugf("restErr.Code(): %v", restErr.Code())
-			if restErr.IsSnapshotBusy() {
-				Logc(ctx).Debug("Snapshot was busy, going to split it")
-				return SnapshotBusyError(fmt.Sprintf("snapshot %s backing volume %s is busy", snapshotName,
-					sourceVolume))
-			}
-			if restErr.IsSnapshotReferencedByMirror() {
-				return SnapshotReferencedByMirrorError(
-					fmt.Sprintf("snapshot %s backing volume %s is referenced by a SnapMirror relationship",
-						snapshotName, sourceVolume),
-				)
-			}
-		}
-		return snapshotDeleteErr
+		return getSnapshotDeleteError(ctx, snapshotDeleteErr, snapshotName, sourceVolume)
 	}
 
 	return nil
+}
+
+// getSnapshotDeleteError returns a typed error if the snapshot could not be deleted because it is in use
+func getSnapshotDeleteError(ctx context.Context, snapshotDeleteErr error, snapshotName, sourceVolume string) error {
+	Logc(ctx).Debugf("Could not delete the snapshot, going to check if it's busy; error was: %v", snapshotDeleteErr)
+	if restErr, ok := snapshotDeleteErr.(RestError); ok {
+		Logc(ctx).Debugf("restErr: %v", restErr)
+		Logc(ctx).Debugf("restErr.Code(): %v", restErr.Code())
+		if restErr.IsSnapshotBusy() {
+			Logc(ctx).Debug("Snapshot was busy, going to split it")
+			return SnapshotBusyError(fmt.Sprintf("snapshot %s backing volume %s is busy", snapshotName,
+				sourceVolume))
+		}
+		if restErr.IsSnapshotReferencedByMirror() {
+			return SnapshotReferencedByMirrorError(
+				fmt.Sprintf("snapshot %s backing volume %s is referenced by a SnapMirror relationship",
+					snapshotName, sourceVolume),
+			)
+		}
+	}
+	return fmt.Errorf("error while deleting snapshot; %w", snapshotDeleteErr)
 }
 
 func (d OntapAPIREST) FlexgroupSnapshotDelete(ctx context.Context, snapshotName, sourceVolume string) error {

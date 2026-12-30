@@ -117,7 +117,7 @@ type RestClientInterface interface {
 	// ConsistencyGroupSnapshot creates a snapshot of the consistency group
 	ConsistencyGroupSnapshot(ctx context.Context, cgName, snapName string) (*application.ConsistencyGroupSnapshotCreateCreated, *application.ConsistencyGroupSnapshotCreateAccepted, error)
 	// SnapshotCreate creates a snapshot
-	SnapshotCreate(ctx context.Context, volumeUUID, snapshotName string) (*storage.SnapshotCreateAccepted, error)
+	SnapshotCreate(ctx context.Context, volumeUUID, snapshotName string) (*storage.SnapshotCreateCreated, *storage.SnapshotCreateAccepted, error)
 	// SnapshotCreateAndWait creates a snapshot and waits on the job to complete
 	SnapshotCreateAndWait(ctx context.Context, volumeUUID, snapshotName string) error
 	// SnapshotList lists snapshots
@@ -129,7 +129,7 @@ type RestClientInterface interface {
 	// SnapshotGetByName finds the snapshot by name
 	SnapshotGetByName(ctx context.Context, volumeUUID, snapshotName string) (*models.Snapshot, error)
 	// SnapshotDelete deletes a snapshot
-	SnapshotDelete(ctx context.Context, volumeUUID, snapshotUUID string) (*storage.SnapshotDeleteAccepted, error)
+	SnapshotDelete(ctx context.Context, volumeUUID, snapshotUUID string) (*storage.SnapshotDeleteOK, *storage.SnapshotDeleteAccepted, error)
 	// SnapshotRestoreVolume restores a volume to a snapshot as a non-blocking operation
 	SnapshotRestoreVolume(ctx context.Context, snapshotName, volumeName string) error
 	// SnapshotRestoreFlexgroup restores a volume to a snapshot as a non-blocking operation

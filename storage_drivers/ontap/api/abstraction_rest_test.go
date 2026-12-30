@@ -3501,7 +3501,7 @@ func TestSnapshotDeleteByNameAndStyle(t *testing.T) {
 
 	// case 1:  Snapshot delete by name
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil)
 	rsi.EXPECT().PollJobStatus(ctx, &jobResponse).Return(nil)
 	err := oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
 	assert.NoError(t, err, "error returned while deleting a snapshot by name")
@@ -3526,13 +3526,13 @@ func TestSnapshotDeleteByNameAndStyle(t *testing.T) {
 	// case 5:  Snapshot delete returned nil
 	snapshot = getSnapshot()
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, nil, nil)
 	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
 	assert.Error(t, err, "no error returned while deleting a snapshot by name")
 
 	// case 6:  Snapshot delete returned error
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, errors.New("error while deleting snapshot"))
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, nil, errors.New("error while deleting snapshot"))
 	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
 	assert.Error(t, err, "no error returned while deleting a snapshot by name")
 
@@ -3541,7 +3541,7 @@ func TestSnapshotDeleteByNameAndStyle(t *testing.T) {
 	restErr := api.NewRestErrorFromPayload(&payload)
 
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil)
 	rsi.EXPECT().PollJobStatus(ctx, &jobResponse).Return(restErr)
 	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
 	assert.Error(t, err, "no error returned while deleting a snapshot by name")
@@ -3552,11 +3552,26 @@ func TestSnapshotDeleteByNameAndStyle(t *testing.T) {
 	restErr = api.NewRestErrorFromPayload(&payload)
 
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil)
 	rsi.EXPECT().PollJobStatus(ctx, &jobResponse).Return(restErr)
 	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
 	assert.Error(t, err, "no error returned for a snapshot referenced by SnapMirror")
 	assert.True(t, api.IsSnapshotReferencedByMirrorError(err))
+
+	// case 9: Snapshot delete completed synchronously, so there is no job to poll.
+	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&storage.SnapshotDeleteOK{}, nil, nil)
+	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
+	assert.NoError(t, err, "error returned for a synchronous snapshot delete")
+
+	// case 10: Snapshot delete failed synchronously because the snapshot is busy.
+	payload = models.Job{State: new("failure"), Code: new(int64(1638555))}
+	restErr = api.NewRestErrorFromPayload(&payload)
+
+	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, nil, restErr)
+	err = oapi.SnapshotDeleteByNameAndStyle(ctx, "fake-snapshot", "fake-volume", "fake-volumeUUID")
+	assert.True(t, api.IsSnapshotBusyError(err), "a busy snapshot must be recognized without a job")
 }
 
 func TestFlexgroupSnapshotDelete(t *testing.T) {
@@ -3572,7 +3587,7 @@ func TestFlexgroupSnapshotDelete(t *testing.T) {
 	// case 1:  Flexgroup Snapshot delete
 	rsi.EXPECT().FlexGroupGetByName(ctx, "fake-volume", gomock.Any()).Return(volume, nil)
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil)
 	rsi.EXPECT().PollJobStatus(ctx, &jobResponse).Return(nil)
 	err := oapi.FlexgroupSnapshotDelete(ctx, "fake-snapshot", "fake-volume")
 	assert.NoError(t, err, "error returned while deleting a snapshot")
@@ -3601,7 +3616,7 @@ func TestVolumeSnapshotDelete(t *testing.T) {
 	// case 1:  Volume Snapshot delete
 	rsi.EXPECT().VolumeGetByName(ctx, "fake-volume", gomock.Any()).Return(volume, nil)
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil)
 	rsi.EXPECT().PollJobStatus(ctx, &jobResponse).Return(nil)
 	err := oapi.VolumeSnapshotDelete(ctx, "fake-snapshot", "fake-volume")
 	assert.NoError(t, err, "error returned while deleting a snapshot")
@@ -6592,7 +6607,7 @@ func expectRESTVolumeSnapshotDelete(rsi *mockapi.MockRestClientInterface, pollEr
 
 	rsi.EXPECT().VolumeGetByName(ctx, "fake-volume", restVolumeInfoFields).Return(volume, nil).Times(1)
 	rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil).Times(1)
-	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&snapResponse, nil).Times(1)
+	rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &snapResponse, nil).Times(1)
 	rsi.EXPECT().PollJobStatus(ctx, &models.JobLinkResponse{Job: &jobLink}).Return(pollErr).Times(1)
 }
 
@@ -8348,7 +8363,7 @@ func TestOntapAPIREST_SnapshotDeleteByNameAndStyle_Errors(t *testing.T) {
 		jobLink := models.JobLink{UUID: new(strfmt.UUID("1234"))}
 		pollErr := errors.New("job lost")
 		rsi.EXPECT().SnapshotGetByName(ctx, "fake-volumeUUID", "fake-snapshot").Return(snapshot, nil).Times(1)
-		rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(&storage.SnapshotDeleteAccepted{
+		rsi.EXPECT().SnapshotDelete(ctx, "fake-volumeUUID", *snapshot.UUID).Return(nil, &storage.SnapshotDeleteAccepted{
 			Payload: &models.SnapshotJobLinkResponse{Job: &jobLink},
 		}, nil).Times(1)
 		rsi.EXPECT().PollJobStatus(ctx, &models.JobLinkResponse{Job: &jobLink}).Return(pollErr).Times(1)

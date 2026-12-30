@@ -2479,12 +2479,13 @@ func (mr *MockRestClientInterfaceMockRecorder) SnapmirrorUpdate(ctx, localIntern
 }
 
 // SnapshotCreate mocks base method.
-func (m *MockRestClientInterface) SnapshotCreate(ctx context.Context, volumeUUID, snapshotName string) (*storage.SnapshotCreateAccepted, error) {
+func (m *MockRestClientInterface) SnapshotCreate(ctx context.Context, volumeUUID, snapshotName string) (*storage.SnapshotCreateCreated, *storage.SnapshotCreateAccepted, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SnapshotCreate", ctx, volumeUUID, snapshotName)
-	ret0, _ := ret[0].(*storage.SnapshotCreateAccepted)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
+	ret0, _ := ret[0].(*storage.SnapshotCreateCreated)
+	ret1, _ := ret[1].(*storage.SnapshotCreateAccepted)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
 }
 
 // SnapshotCreate indicates an expected call of SnapshotCreate.
@@ -2508,12 +2509,13 @@ func (mr *MockRestClientInterfaceMockRecorder) SnapshotCreateAndWait(ctx, volume
 }
 
 // SnapshotDelete mocks base method.
-func (m *MockRestClientInterface) SnapshotDelete(ctx context.Context, volumeUUID, snapshotUUID string) (*storage.SnapshotDeleteAccepted, error) {
+func (m *MockRestClientInterface) SnapshotDelete(ctx context.Context, volumeUUID, snapshotUUID string) (*storage.SnapshotDeleteOK, *storage.SnapshotDeleteAccepted, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SnapshotDelete", ctx, volumeUUID, snapshotUUID)
-	ret0, _ := ret[0].(*storage.SnapshotDeleteAccepted)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
+	ret0, _ := ret[0].(*storage.SnapshotDeleteOK)
+	ret1, _ := ret[1].(*storage.SnapshotDeleteAccepted)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
 }
 
 // SnapshotDelete indicates an expected call of SnapshotDelete.

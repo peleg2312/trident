@@ -53,6 +53,9 @@ import (
 // REST layer
 // //////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// returnTimeout is how long ONTAP may hold its answer to wait for a job. A job that ends in time is answered
+// directly, and any other is answered with 202 Accepted and polled. Each held request keeps one of the
+// client's request slots, so this must stay short.
 var returnTimeout = new(int64(2)) // seconds
 
 // RestClient is the object to use for interacting with ONTAP controllers via the REST API
@@ -897,6 +900,23 @@ func (c *RestClient) getVolumeUsedSizeByNameAndStyle(ctx context.Context, volume
 	return int(*volume.Space.LogicalSpace.Used), nil
 }
 
+// modifyVolumeAndWait modifies a volume and waits on the job to complete
+func (c *RestClient) modifyVolumeAndWait(ctx context.Context, params *storage.VolumeModifyParams) error {
+	params.SetReturnTimeout(returnTimeout)
+
+	volumeModifyOK, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
+	if err != nil {
+		return getJobErrorFromResponse(ctx, err)
+	} else if volumeModifyOK != nil {
+		Logc(ctx).WithField("UUID", params.UUID).Debug("Volume modified synchronously.")
+		return nil
+	} else if volumeModifyAccepted != nil {
+		jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
+		return c.PollJobStatus(ctx, jobLink)
+	}
+	return fmt.Errorf("unexpected response from volume modify")
+}
+
 // setVolumeSizeByNameAndStyle sets the size of the specified volume of given style
 func (c *RestClient) setVolumeSizeByNameAndStyle(ctx context.Context, volumeName, newSize, style string) error {
 	fields := []string{""}
@@ -917,7 +937,6 @@ func (c *RestClient) setVolumeSizeByNameAndStyle(ctx context.Context, volumeName
 	params.Context = ctx
 	params.HTTPClient = c.httpClient
 	params.UUID = uuid
-	// params.SetReturnTimeout(returnTimeout)
 
 	sizeBytesStr, _ := capacity.ToBytes(newSize)
 	sizeBytes, err := convert.ToPositiveInt64(sizeBytesStr)
@@ -932,17 +951,7 @@ func (c *RestClient) setVolumeSizeByNameAndStyle(ctx context.Context, volumeName
 
 	params.SetInfo(volumeInfo)
 
-	volumeModifyOK, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	} else if volumeModifyOK != nil {
-		Logc(ctx).WithField("name", volumeName).Debug("Volume resized synchronously.")
-		return nil
-	} else if volumeModifyAccepted != nil {
-		jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-		return c.PollJobStatus(ctx, jobLink)
-	}
-	return fmt.Errorf("unexpected response from volume modify")
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // toVolumeInlineAutosizePolicy converts a FlexVol autosize policy into the REST volume autosize model.
@@ -993,17 +1002,7 @@ func (c *RestClient) VolumeSetAutosizePolicy(
 	params.UUID = volumeUUID
 	params.SetInfo(&models.Volume{Autosize: inlineAutosizePolicy})
 
-	volumeModifyOK, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	} else if volumeModifyOK != nil {
-		Logc(ctx).WithField("name", volumeName).Debug("Volume autosize updated synchronously.")
-		return nil
-	} else if volumeModifyAccepted != nil {
-		jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-		return c.PollJobStatus(ctx, jobLink)
-	}
-	return fmt.Errorf("unexpected response from volume modify")
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // mountVolumeByNameAndStyle mounts a volume at the specified junction
@@ -1039,16 +1038,7 @@ func (c *RestClient) mountVolumeByNameAndStyle(ctx context.Context, volumeName, 
 	}
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // unmountVolumeByNameAndStyle umounts a volume
@@ -1090,16 +1080,7 @@ func (c *RestClient) unmountVolumeByNameAndStyle(
 	}
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // RenameVolumeByNameAndStyle changes the name of a FlexVol (but not a FlexGroup!)
@@ -1129,16 +1110,7 @@ func (c *RestClient) renameVolumeByNameAndStyle(ctx context.Context, volumeName,
 
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // destroyVolumeByNameAndStyle destroys a volume. A name that no longer resolves yields a
@@ -1161,10 +1133,11 @@ func (c *RestClient) destroyVolumeByNameAndStyle(ctx context.Context, name, styl
 	params.HTTPClient = c.httpClient
 	params.UUID = *volume.UUID
 	params.Force = &force
+	params.SetReturnTimeout(returnTimeout)
 
 	volumeDeleteOK, volumeDeleteAccepted, err := c.api.Storage.VolumeDelete(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if volumeDeleteOK != nil {
 		return nil
 	} else if volumeDeleteAccepted != nil {
@@ -1184,13 +1157,14 @@ func (c *RestClient) destroyVolumeByUUID(ctx context.Context, volumeUUID string,
 	params.HTTPClient = c.httpClient
 	params.UUID = volumeUUID
 	params.Force = &force
+	params.SetReturnTimeout(returnTimeout)
 
 	volumeDeleteOK, volumeDeleteAccepted, err := c.api.Storage.VolumeDelete(params, c.authInfo)
 	if err != nil {
 		if isRestNotFoundError(err) {
 			return errors.NotFoundError("volume with UUID %s does not exist", volumeUUID)
 		}
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if volumeDeleteOK != nil {
 		return nil
 	} else if volumeDeleteAccepted != nil {
@@ -1270,16 +1244,7 @@ func (c *RestClient) modifyVolumeByNameAndStyle(ctx context.Context, volume Volu
 
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 func (c *RestClient) modifyVolumeExportPolicyByNameAndStyle(
@@ -1313,16 +1278,7 @@ func (c *RestClient) modifyVolumeExportPolicyByUUID(ctx context.Context, uuid, e
 	volumeInfo := &models.Volume{Nas: nasInfo}
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 func (c *RestClient) modifyVolumeUnixPermissionsByNameAndStyle(
@@ -1368,16 +1324,7 @@ func (c *RestClient) modifyVolumeUnixPermissionsByUUID(ctx context.Context, uuid
 	volumeInfo.Nas = volumeNas
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // setVolumeCommentByNameAndStyle sets a volume's comment to the supplied value
@@ -1415,16 +1362,7 @@ func (c *RestClient) setVolumeCommentByUUID(ctx context.Context, uuid, newVolume
 
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // convertUnixPermissions turns "rwx" into "7" and so on, if possible, otherwise returns the string
@@ -1503,16 +1441,7 @@ func (c *RestClient) setVolumeQosPolicyGroupNameByNameAndStyle(
 	}
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // startCloneSplitByNameAndStyle starts splitting the clone
@@ -1594,16 +1523,7 @@ func (c *RestClient) restoreSnapshotByNameAndStyle(
 	params.UUID = uuid
 	params.RestoreToSnapshotName = &snapshotName
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 func (c *RestClient) createCloneNAS(
@@ -1614,6 +1534,7 @@ func (c *RestClient) createCloneNAS(
 	params.Context = ctx
 	params.HTTPClient = c.httpClient
 	params.ReturnRecords = new(true)
+	// No return timeout is set, because the caller needs the job's UUID even if it is interrupted while waiting.
 
 	cloneInfo := &models.VolumeInlineClone{
 		ParentVolume: &models.VolumeInlineCloneInlineParentVolume{
@@ -1693,6 +1614,7 @@ func (c *RestClient) createVolumeByStyle(
 	params := storage.NewVolumeCreateParamsWithTimeout(c.httpClient.Timeout)
 	params.Context = ctx
 	params.HTTPClient = c.httpClient
+	params.SetReturnTimeout(returnTimeout)
 
 	volumeInfo := &models.Volume{
 		Name:           new(name),
@@ -1788,7 +1710,7 @@ func (c *RestClient) createVolumeByStyle(
 
 	volumeCreateCreated, volumeCreateAccepted, err := c.api.Storage.VolumeCreate(params, c.authInfo)
 	if err != nil {
-		return "", err
+		return "", getVolumeCreateError(getJobErrorFromResponse(ctx, err))
 	}
 
 	// ONTAP answers with either 201 Created or 202 Accepted plus a job to poll. The UUID is taken
@@ -1796,16 +1718,9 @@ func (c *RestClient) createVolumeByStyle(
 	// one discovery path (and balanced placement, which has no volume Location, works the same way).
 	switch {
 	case volumeCreateAccepted != nil:
-		// Sample ZAPI error: API status: failed, Reason: Size \"1GB\" (\"1073741824B\") is too small.Minimum size is \"400GB\" (\"429496729600B\").,Code: 13115
-		// Sample REST error: API State: failure, Message: Size \"1GB\" (\"1073741824B\") is too small.Minimum size is \"400GB\" (\"429496729600B\").,Code: 917534
-
 		jobLink := getGenericJobLinkFromVolumeJobLink(volumeCreateAccepted.Payload)
 		if pollErr := c.PollJobStatus(ctx, jobLink); pollErr != nil {
-			apiError, message, code := ExtractError(pollErr)
-			if apiError == "failure" && code == FLEXGROUP_VOLUME_SIZE_ERROR_REST {
-				return "", errors.InvalidInputError(message)
-			}
-			return "", pollErr
+			return "", getVolumeCreateError(pollErr)
 		}
 	case volumeCreateCreated != nil:
 		// Immediate create; fall through to the visibility wait.
@@ -1817,6 +1732,16 @@ func (c *RestClient) createVolumeByStyle(
 	// later must not mistake a volume that has yet to propagate for one that is already gone. The
 	// same GET also yields the UUID used for later deletes.
 	return c.waitForVolumeVisible(ctx, name, style)
+}
+
+// getVolumeCreateError returns an InvalidInputError if the volume create failed because of the requested size
+func getVolumeCreateError(err error) error {
+	// Sample ZAPI error: API status: failed, Reason: Size \"1GB\" (\"1073741824B\") is too small.Minimum size is \"400GB\" (\"429496729600B\").,Code: 13115
+	// Sample REST error: API State: failure, Message: Size \"1GB\" (\"1073741824B\") is too small.Minimum size is \"400GB\" (\"429496729600B\").,Code: 917534
+	if restErr, ok := err.(RestError); ok && restErr.IsFailure() && restErr.Code() == FLEXGROUP_VOLUME_SIZE_ERROR_REST {
+		return errors.InvalidInputError(restErr.Message())
+	}
+	return err
 }
 
 // waitForVolumeVisible blocks until a newly created volume can be read back by name and returns
@@ -2679,7 +2604,7 @@ func (c *RestClient) ConsistencyGroupSnapshot(ctx context.Context, cgName, snapN
 // SnapshotCreate creates a snapshot
 func (c *RestClient) SnapshotCreate(
 	ctx context.Context, volumeUUID, snapshotName string,
-) (*storage.SnapshotCreateAccepted, error) {
+) (*storage.SnapshotCreateCreated, *storage.SnapshotCreateAccepted, error) {
 	params := storage.NewSnapshotCreateParamsWithTimeout(c.httpClient.Timeout)
 	params.Context = ctx
 	params.HTTPClient = c.httpClient
@@ -2693,22 +2618,29 @@ func (c *RestClient) SnapshotCreate(
 	snapshotInfo.Svm = &models.SnapshotInlineSvm{UUID: new(c.svmUUID)}
 
 	params.SetInfo(snapshotInfo)
+	params.SetReturnTimeout(returnTimeout)
 
-	_, snapshotCreateAccepted, err := c.api.Storage.SnapshotCreate(params, c.authInfo)
-	return snapshotCreateAccepted, err
+	snapshotCreateCreated, snapshotCreateAccepted, err := c.api.Storage.SnapshotCreate(params, c.authInfo)
+	if err != nil {
+		return nil, nil, getJobErrorFromResponse(ctx, err)
+	}
+	return snapshotCreateCreated, snapshotCreateAccepted, nil
 }
 
 // SnapshotCreateAndWait creates a snapshot and waits on the job to complete
 func (c *RestClient) SnapshotCreateAndWait(ctx context.Context, volumeUUID, snapshotName string) error {
-	snapshotCreateResult, err := c.SnapshotCreate(ctx, volumeUUID, snapshotName)
+	snapshotCreated, snapshotAccepted, err := c.SnapshotCreate(ctx, volumeUUID, snapshotName)
 	if err != nil {
 		return fmt.Errorf("could not create snapshot; %v", err)
 	}
-	if snapshotCreateResult == nil {
+	if snapshotCreated != nil {
+		return nil
+	}
+	if snapshotAccepted == nil {
 		return fmt.Errorf("could not create snapshot: %v", "unexpected result")
 	}
 
-	jobLink := getGenericJobLinkFromSnapshotJobLink(snapshotCreateResult.Payload)
+	jobLink := getGenericJobLinkFromSnapshotJobLink(snapshotAccepted.Payload)
 	return c.PollJobStatus(ctx, jobLink)
 }
 
@@ -2806,16 +2738,20 @@ func (c *RestClient) SnapshotGetByName(ctx context.Context, volumeUUID, snapshot
 func (c *RestClient) SnapshotDelete(
 	ctx context.Context,
 	volumeUUID, snapshotUUID string,
-) (*storage.SnapshotDeleteAccepted, error) {
+) (*storage.SnapshotDeleteOK, *storage.SnapshotDeleteAccepted, error) {
 	params := storage.NewSnapshotDeleteParamsWithTimeout(c.httpClient.Timeout)
 	params.Context = ctx
 	params.HTTPClient = c.httpClient
 
 	params.VolumeUUID = volumeUUID
 	params.UUID = snapshotUUID
+	params.SetReturnTimeout(returnTimeout)
 
-	_, snapshotDeleteAccepted, err := c.api.Storage.SnapshotDelete(params, c.authInfo)
-	return snapshotDeleteAccepted, err
+	snapshotDeleteOK, snapshotDeleteAccepted, err := c.api.Storage.SnapshotDelete(params, c.authInfo)
+	if err != nil {
+		return nil, nil, getJobErrorFromResponse(ctx, err)
+	}
+	return snapshotDeleteOK, snapshotDeleteAccepted, nil
 }
 
 // SnapshotRestoreVolume restores a volume to a snapshot as a non-blocking operation
@@ -2858,16 +2794,7 @@ func (c *RestClient) VolumeModifySnapshotDirectoryAccess(
 	volumeInfo.SnapshotDirectoryAccessEnabled = new(enable)
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // VolumeListAllBackedBySnapshot returns the names of all FlexVols backed by the specified snapshot
@@ -4583,6 +4510,27 @@ func (c *RestClient) PollJobStatus(ctx context.Context, payload *models.JobLinkR
 	}
 }
 
+// getJobErrorFromResponse returns the error PollJobStatus would have returned for a failed job. ONTAP answers with
+// the error itself, instead of a job, when the job fails within the return timeout.
+func getJobErrorFromResponse(ctx context.Context, err error) error {
+	var response interface{ GetPayload() *models.ErrorResponse }
+	if !errors.As(err, &response) {
+		return err
+	}
+	payload := response.GetPayload()
+	if payload == nil || payload.Error == nil || payload.Error.Code == nil {
+		return err
+	}
+
+	Logc(ctx).WithError(err).Debug("Request failed synchronously.")
+
+	return RestError{
+		state:   models.JobStateFailure,
+		message: convert.ToVal(payload.Error.Message),
+		code:    *payload.Error.Code,
+	}
+}
+
 func getGenericJobLinkFromContainerJobLink(volJobLink *models.ContainerJobLinkResponse) *models.JobLinkResponse {
 	jobLink := &models.JobLinkResponse{}
 	if volJobLink != nil {
@@ -5552,17 +5500,18 @@ func (c *RestClient) FlexGroupDestroy(ctx context.Context, name string, force bo
 	params.HTTPClient = c.httpClient
 	params.UUID = *volume.UUID
 	params.Force = &force
+	params.SetReturnTimeout(returnTimeout)
 
-	_, volumeDeleteAccepted, err := c.api.Storage.VolumeDelete(params, c.authInfo)
+	volumeDeleteOK, volumeDeleteAccepted, err := c.api.Storage.VolumeDelete(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
+	} else if volumeDeleteOK != nil {
+		return nil
+	} else if volumeDeleteAccepted != nil {
+		jobLink := getGenericJobLinkFromVolumeJobLink(volumeDeleteAccepted.Payload)
+		return c.PollJobStatus(ctx, jobLink)
 	}
-	if volumeDeleteAccepted == nil {
-		return fmt.Errorf("unexpected response from volume delete")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeDeleteAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return fmt.Errorf("unexpected response from volume delete")
 }
 
 // FlexGroupExists tests for the existence of a FlexGroup
@@ -5619,16 +5568,7 @@ func (c *RestClient) FlexGroupVolumeModifySnapshotDirectoryAccess(
 	volumeInfo.SnapshotDirectoryAccessEnabled = new(enable)
 	params.SetInfo(volumeInfo)
 
-	_, volumeModifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	}
-	if volumeModifyAccepted == nil {
-		return fmt.Errorf("unexpected response from volume modify")
-	}
-
-	jobLink := getGenericJobLinkFromVolumeJobLink(volumeModifyAccepted.Payload)
-	return c.PollJobStatus(ctx, jobLink)
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 func (c *RestClient) FlexGroupModifyUnixPermissions(ctx context.Context, volumeName, unixPermissions string) error {
@@ -5684,7 +5624,7 @@ func (c *RestClient) QtreeCreate(
 	params := storage.NewQtreeCreateParamsWithTimeout(c.httpClient.Timeout)
 	params.SetContext(ctx)
 	params.SetHTTPClient(c.httpClient)
-	// params.SetReturnTimeout(returnTimeout)
+	params.SetReturnTimeout(returnTimeout)
 
 	qtreeInfo := &models.Qtree{
 		Name:   new(name),
@@ -5715,10 +5655,10 @@ func (c *RestClient) QtreeCreate(
 
 	created, accepted, err := c.api.Storage.QtreeCreate(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if created != nil {
 		Logc(ctx).WithField("name", name).Debug("Qtree created synchronously.")
-		return nil
+		return c.waitForQtree(ctx, volumeName, name)
 	} else if accepted != nil {
 		jobLink := getGenericJobLinkFromQtreeJobLink(accepted.Payload)
 		if pollErr := c.PollJobStatus(ctx, jobLink); pollErr != nil {
@@ -5791,7 +5731,7 @@ func (c *RestClient) QtreeRename(ctx context.Context, path, newPath string) erro
 	params.SetHTTPClient(c.httpClient)
 	params.SetID(strconv.FormatInt(*qtree.ID, 10))
 	params.SetVolumeUUID(*qtree.Volume.UUID)
-	// params.SetReturnTimeout(returnTimeout)
+	params.SetReturnTimeout(returnTimeout)
 
 	newQtreePathElements := strings.Split(newPath, "/")
 	if len(newQtreePathElements) < 3 {
@@ -5805,7 +5745,7 @@ func (c *RestClient) QtreeRename(ctx context.Context, path, newPath string) erro
 
 	modifyOK, modifyAccepted, err := c.api.Storage.QtreeModify(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if modifyOK != nil {
 		Logc(ctx).WithField("newPath", newPath).Debug("Qtree renamed synchronously.")
 		return nil
@@ -5845,7 +5785,6 @@ func (c *RestClient) QtreeDestroyAsync(ctx context.Context, path string, force b
 	params.SetHTTPClient(c.httpClient)
 	params.SetID(strconv.FormatInt(*qtree.ID, 10))
 	params.SetVolumeUUID(*qtree.Volume.UUID)
-	// params.SetReturnTimeout(returnTimeout)
 
 	deleteOK, deleteAccepted, err := c.api.Storage.QtreeDelete(params, c.authInfo)
 	if err != nil {
@@ -6283,7 +6222,7 @@ func (c *RestClient) QtreeModifyExportPolicy(ctx context.Context, name, volumeNa
 	params.SetHTTPClient(c.httpClient)
 	params.SetID(strconv.FormatInt(*qtree.ID, 10))
 	params.SetVolumeUUID(*qtree.Volume.UUID)
-	// params.SetReturnTimeout(returnTimeout)
+	params.SetReturnTimeout(returnTimeout)
 
 	qtreeInfo := &models.Qtree{
 		ExportPolicy: &models.QtreeInlineExportPolicy{
@@ -6295,22 +6234,26 @@ func (c *RestClient) QtreeModifyExportPolicy(ctx context.Context, name, volumeNa
 
 	modifyOK, modifyAccepted, err := c.api.Storage.QtreeModify(params, c.authInfo)
 	if err != nil {
-		return err
+		return getQtreeExportPolicyError(getJobErrorFromResponse(ctx, err))
 	} else if modifyOK != nil {
 		Logc(ctx).WithField("name", name).Debug("Qtree export policy modified synchronously.")
 		return nil
 	} else if modifyAccepted != nil {
 		jobLink := getGenericJobLinkFromQtreeJobLink(modifyAccepted.Payload)
 		if pollErr := c.PollJobStatus(ctx, jobLink); pollErr != nil {
-			apiError, message, code := ExtractError(pollErr)
-			if apiError == "failure" && code == EXPORT_POLICY_NOT_FOUND {
-				return errors.NotFoundError(message)
-			}
-			return pollErr
+			return getQtreeExportPolicyError(pollErr)
 		}
 		return nil
 	}
 	return fmt.Errorf("unexpected response from qtree modify")
+}
+
+// getQtreeExportPolicyError returns a NotFoundError if the qtree modify failed because the export policy does not exist
+func getQtreeExportPolicyError(err error) error {
+	if restErr, ok := err.(RestError); ok && restErr.IsFailure() && restErr.Code() == EXPORT_POLICY_NOT_FOUND {
+		return errors.NotFoundError(restErr.Message())
+	}
+	return err
 }
 
 // QuotaOn enables quotas on a Flexvol
@@ -6348,7 +6291,6 @@ func (c *RestClient) quotaModify(ctx context.Context, volumeName string, quotaEn
 	params.SetContext(ctx)
 	params.SetHTTPClient(c.httpClient)
 	params.SetUUID(*volume.UUID)
-	// params.SetReturnTimeout(returnTimeout)
 
 	volumeInfo := &models.Volume{
 		Quota: &models.VolumeInlineQuota{
@@ -6358,17 +6300,7 @@ func (c *RestClient) quotaModify(ctx context.Context, volumeName string, quotaEn
 
 	params.SetInfo(volumeInfo)
 
-	modifyOK, modifyAccepted, err := c.api.Storage.VolumeModify(params, c.authInfo)
-	if err != nil {
-		return err
-	} else if modifyOK != nil {
-		Logc(ctx).WithField("volume", volumeName).Debug("Volume quota modified synchronously.")
-		return nil
-	} else if modifyAccepted != nil {
-		jobLink := getGenericJobLinkFromVolumeJobLink(modifyAccepted.Payload)
-		return c.PollJobStatus(ctx, jobLink)
-	}
-	return fmt.Errorf("unexpected response from volume modify")
+	return c.modifyVolumeAndWait(ctx, params)
 }
 
 // QuotaSetEntry updates (or creates) a quota rule with an optional hard disk limit
@@ -6394,7 +6326,7 @@ func (c *RestClient) QuotaSetEntry(ctx context.Context, qtreeName, volumeName, q
 	params.SetContext(ctx)
 	params.SetHTTPClient(c.httpClient)
 	params.SetUUID(*quotaRule.UUID)
-	// params.SetReturnTimeout(returnTimeout)
+	params.SetReturnTimeout(returnTimeout)
 
 	// determine the new hard disk limit value
 	if diskLimit == "" {
@@ -6414,7 +6346,7 @@ func (c *RestClient) QuotaSetEntry(ctx context.Context, qtreeName, volumeName, q
 
 	modifyOK, modifyAccepted, err := c.api.Storage.QuotaRuleModify(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if modifyOK != nil {
 		Logc(ctx).WithField("qtree", qtreeName).Debug("Quota rule modified synchronously.")
 		return nil
@@ -6431,7 +6363,7 @@ func (c *RestClient) QuotaAddEntry(ctx context.Context, volumeName, qtreeName, q
 	params := storage.NewQuotaRuleCreateParamsWithTimeout(c.httpClient.Timeout)
 	params.SetContext(ctx)
 	params.SetHTTPClient(c.httpClient)
-	// params.SetReturnTimeout(convert.ToPtr(int64(3)))
+	params.SetReturnTimeout(returnTimeout)
 
 	quotaRuleInfo := &models.QuotaRule{
 		Qtree: &models.QuotaRuleInlineQtree{
@@ -6460,7 +6392,7 @@ func (c *RestClient) QuotaAddEntry(ctx context.Context, volumeName, qtreeName, q
 
 	created, accepted, err := c.api.Storage.QuotaRuleCreate(params, c.authInfo)
 	if err != nil {
-		return err
+		return getJobErrorFromResponse(ctx, err)
 	} else if created != nil {
 		Logc(ctx).WithField("qtree", qtreeName).Debug("Quota rule created synchronously.")
 		return nil

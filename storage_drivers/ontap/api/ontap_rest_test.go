@@ -2780,7 +2780,7 @@ func TestOntapREST_SnapshotDelete(t *testing.T) {
 			rs := newRestClient(server.Listener.Addr().String(), server.Client())
 			assert.NotNil(t, rs)
 
-			snapshot, err := rs.SnapshotDelete(ctx, "fakeUUID", "fake-snapshot")
+			_, snapshot, err := rs.SnapshotDelete(ctx, "fakeUUID", "fake-snapshot")
 			if !test.isErrorExpected {
 				assert.NoError(t, err, "could not delete snapshot")
 				assert.Equal(t, strfmt.UUID("1234"), *snapshot.Payload.Job.UUID)
@@ -7153,6 +7153,10 @@ func mockQtreeOKResponse(w http.ResponseWriter, r *http.Request) {
 }
 
 func mockQtreeCreatedResponse(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "GET" {
+		mockQtreeResponse(w, r)
+		return
+	}
 	setHTTPResponseHeader(w, http.StatusCreated)
 }
 
@@ -13642,10 +13646,10 @@ var (
 	}
 )
 
-// TestRestClient_VolumeOperations_UnexpectedResponse pins that every volume change that ONTAP must run as a job
-// reports an error when ONTAP answers 200 without a job, instead of reporting success, and that the steady-state
-// and synchronous cases do not send or wait for a job.
-func TestRestClient_VolumeOperations_UnexpectedResponse(t *testing.T) {
+// TestRestClient_VolumeOperations_SynchronousResponse pins that every volume change that ONTAP answers with 200,
+// because it finished within the return timeout, is reported as success, and that the steady-state and synchronous
+// cases do not send or wait for a job.
+func TestRestClient_VolumeOperations_SynchronousResponse(t *testing.T) {
 	flexvol := models.VolumeStyleFlexvol
 
 	tests := []struct {
@@ -13663,18 +13667,20 @@ func TestRestClient_VolumeOperations_UnexpectedResponse(t *testing.T) {
 			assertErr: assert.NoError,
 		},
 		{
-			name:   "mount answered without a job",
+			name:   "mount completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.mountVolumeByNameAndStyle(ctx, "vol1", "/new-path", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "unmount answered without a job",
+			name:   "unmount completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.unmountVolumeByNameAndStyle(ctx, "vol1", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
 			name:   "destroy by name completed synchronously",
@@ -13693,55 +13699,62 @@ func TestRestClient_VolumeOperations_UnexpectedResponse(t *testing.T) {
 			assertErr: assert.NoError,
 		},
 		{
-			name:   "modify answered without a job",
+			name:   "modify completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.modifyVolumeByNameAndStyle(ctx, Volume{Name: "vol1", Comment: "new comment"}, flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "export policy change answered without a job",
+			name:   "export policy change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.modifyVolumeExportPolicyByNameAndStyle(ctx, "vol1", "policy2", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "unix permissions change answered without a job",
+			name:   "unix permissions change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.modifyVolumeUnixPermissionsByNameAndStyle(ctx, "vol1", "0755", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "comment change answered without a job",
+			name:   "comment change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.setVolumeCommentByNameAndStyle(ctx, "vol1", "new comment", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "rename answered without a job",
+			name:   "rename completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.renameVolumeByNameAndStyle(ctx, "vol1", "vol1-renamed", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "QoS policy change answered without a job",
+			name:   "QoS policy change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.setVolumeQosPolicyGroupNameByNameAndStyle(ctx, "vol1", QosPolicyGroup{
 					Name: "gold", Kind: QosPolicyGroupKind,
 				}, flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "snapshot restore answered without a job",
+			name:   "snapshot restore completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.restoreSnapshotByNameAndStyle(ctx, "snap1", "vol1", flexvol)
 			},
+			assertErr: assert.NoError,
 		},
 		{
 			name:   "clone split started synchronously",
@@ -13752,25 +13765,28 @@ func TestRestClient_VolumeOperations_UnexpectedResponse(t *testing.T) {
 			assertErr: assert.NoError,
 		},
 		{
-			name:   "snapshot directory change answered without a job",
+			name:   "snapshot directory change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.VolumeModifySnapshotDirectoryAccess(ctx, "vol1", "", true)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "FlexGroup snapshot directory change answered without a job",
+			name:   "FlexGroup snapshot directory change completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumePatchOK},
 			call: func(rs *RestClient) error {
 				return rs.FlexGroupVolumeModifySnapshotDirectoryAccess(ctx, "vol1", false)
 			},
+			assertErr: assert.NoError,
 		},
 		{
-			name:   "FlexGroup destroy answered without a job",
+			name:   "FlexGroup destroy completed synchronously",
 			routes: []restRoute{restVolumeLookup, restVolumeDeleteOK},
 			call: func(rs *RestClient) error {
 				return rs.FlexGroupDestroy(ctx, "vol1", false)
 			},
+			assertErr: assert.NoError,
 		},
 		{
 			name:   "resize with an invalid size",
@@ -13798,11 +13814,6 @@ func TestRestClient_VolumeOperations_UnexpectedResponse(t *testing.T) {
 
 			err := tt.call(rs)
 
-			if tt.assertErr == nil {
-				assert.ErrorContains(t, err, "unexpected response from volume",
-					"a 200 reply without a job must not be reported as success")
-				return
-			}
 			tt.assertErr(t, err, "unexpected result")
 		})
 	}
@@ -14624,4 +14635,201 @@ func TestRestClient_VolumeMove_ServerError(t *testing.T) {
 	assert.True(t, errors.IsTerminalReconciliationError(err), "a 5xx volume move must be a terminal error")
 	assert.False(t, errors.IsInvalidInputError(err), "a 5xx volume move must not be reported as invalid input")
 	assert.Empty(t, jobID, "no job may be returned for a rejected move")
+}
+
+// TestRestClient_ReturnTimeout pins that every call that waits for an ONTAP job asks ONTAP to hold its answer until
+// the job is done, and that it handles a direct answer, a direct failure, and a job that takes longer.
+func TestRestClient_ReturnTimeout(t *testing.T) {
+	const (
+		volumesPath   = "/api/storage/volumes"
+		volumePath    = volumesPath + "/" + restVolumeUUID
+		snapshotsPath = volumePath + "/snapshots"
+		qtreesPath    = "/api/storage/qtrees"
+		qtreePath     = qtreesPath + "/qt-vol-uuid/5"
+		quotasPath    = "/api/storage/quota/rules"
+	)
+	flexvol := models.VolumeStyleFlexvol
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		call   func(rs *RestClient) error
+	}{
+		{"volume create", http.MethodPost, volumesPath, func(rs *RestClient) error {
+			_, err := rs.VolumeCreate(ctx, "vol1", "aggr1", "1g", "none", "none", "0755", "", "default", "unix",
+				"none", "comment", QosPolicyGroup{}, nil, 0, false, nil)
+			return err
+		}},
+		{"volume resize", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.VolumeSetSize(ctx, "vol1", "2g")
+		}},
+		{"volume autosize", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.VolumeSetAutosizePolicy(ctx, "vol1", "", VolumeAutosizePolicy{Mode: VolumeAutosizeModeOff})
+		}},
+		{"volume mount", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.VolumeMount(ctx, "vol1", "/new-path")
+		}},
+		{"volume rename", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.VolumeRename(ctx, "vol1", "vol2")
+		}},
+		{"snapshot restore", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.SnapshotRestoreVolume(ctx, "snap1", "vol1")
+		}},
+		{"volume delete by name", http.MethodDelete, volumePath, func(rs *RestClient) error {
+			return rs.destroyVolumeByNameAndStyle(ctx, "vol1", flexvol, false)
+		}},
+		{"volume delete by UUID", http.MethodDelete, volumePath, func(rs *RestClient) error {
+			return rs.destroyVolumeByUUID(ctx, restVolumeUUID, false)
+		}},
+		{"FlexGroup delete", http.MethodDelete, volumePath, func(rs *RestClient) error {
+			return rs.FlexGroupDestroy(ctx, "vol1", false)
+		}},
+		{"snapshot create", http.MethodPost, snapshotsPath, func(rs *RestClient) error {
+			return rs.SnapshotCreateAndWait(ctx, restVolumeUUID, "snap1")
+		}},
+		{"snapshot delete", http.MethodDelete, snapshotsPath + "/snap-uuid", func(rs *RestClient) error {
+			deleted, accepted, err := rs.SnapshotDelete(ctx, restVolumeUUID, "snap-uuid")
+			if err != nil || deleted != nil {
+				return err
+			}
+			return rs.PollJobStatus(ctx, getGenericJobLinkFromSnapshotJobLink(accepted.Payload))
+		}},
+		{"qtree create", http.MethodPost, qtreesPath, func(rs *RestClient) error {
+			return rs.QtreeCreate(ctx, "qt1", "vol1", "0755", "default", "unix", "")
+		}},
+		{"qtree rename", http.MethodPatch, qtreePath, func(rs *RestClient) error {
+			return rs.QtreeRename(ctx, "/vol1/qt1", "/vol1/qt2")
+		}},
+		{"qtree export policy", http.MethodPatch, qtreePath, func(rs *RestClient) error {
+			return rs.QtreeModifyExportPolicy(ctx, "qt1", "vol1", "policy1")
+		}},
+		{"quota on", http.MethodPatch, volumePath, func(rs *RestClient) error {
+			return rs.QuotaOn(ctx, "vol1")
+		}},
+		{"quota rule modify", http.MethodPatch, quotasPath + "/quota-uuid", func(rs *RestClient) error {
+			return rs.QuotaSetEntry(ctx, "qt1", "vol1", "tree", "1024")
+		}},
+		{"quota rule create", http.MethodPost, quotasPath, func(rs *RestClient) error {
+			return rs.QuotaAddEntry(ctx, "vol1", "qt1", "tree", "1024")
+		}},
+	}
+
+	lookups := []restRoute{
+		restVolumeLookup,
+		{http.MethodGet, qtreesPath, http.StatusOK, restQtreeRecords(1, false)},
+		{http.MethodGet, quotasPath, http.StatusOK, restVolumeRecords(map[string]any{"uuid": "quota-uuid"})},
+	}
+	jobLink := map[string]any{"job": map[string]any{"uuid": "j1"}}
+
+	// newClient returns a RestClient whose requests go to routes, and fails the test if the changing request
+	// does not carry the return timeout.
+	newClient := func(t *testing.T, method, path string, routes []restRoute) *RestClient {
+		rs := newRESTRouteServer(t, append(routes, lookups...))
+		transport := rs.httpClient.Transport
+		rs.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == method && r.URL.Path == path {
+				assert.Equal(t, "2", r.URL.Query().Get("return_timeout"), "ONTAP must be asked to wait for the job")
+			}
+			return transport.RoundTrip(r)
+		})
+		return rs
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+" completed synchronously", func(t *testing.T) {
+			status := http.StatusOK
+			if tt.method == http.MethodPost {
+				status = http.StatusCreated
+			}
+			rs := newClient(t, tt.method, tt.path, []restRoute{{tt.method, tt.path, status, map[string]any{}}})
+
+			assert.NoError(t, tt.call(rs), "a direct answer must be reported as success")
+		})
+
+		t.Run(tt.name+" failed synchronously", func(t *testing.T) {
+			rs := newClient(t, tt.method, tt.path, []restRoute{{
+				tt.method, tt.path, http.StatusConflict,
+				map[string]any{"error": map[string]any{"code": VOLUME_BUSY_ERROR_REST, "message": "volume busy, retry"}},
+			}})
+
+			err := tt.call(rs)
+
+			assert.ErrorContains(t, err, "volume busy, retry", "the message of a direct failure must be kept")
+			assert.True(t, IsVolumeBusyRESTError(err), "a direct failure must be recognized like a failed job")
+		})
+
+		t.Run(tt.name+" continued as a job", func(t *testing.T) {
+			rs := newClient(t, tt.method, tt.path, []restRoute{
+				{tt.method, tt.path, http.StatusAccepted, jobLink},
+				{http.MethodGet, "/api/cluster/jobs/j1", http.StatusOK, map[string]any{"uuid": "j1", "state": "success"}},
+			})
+
+			assert.NoError(t, tt.call(rs), "a job that takes longer must be polled")
+		})
+
+		t.Run(tt.name+" failed as a job", func(t *testing.T) {
+			rs := newClient(t, tt.method, tt.path, []restRoute{
+				{tt.method, tt.path, http.StatusAccepted, jobLink},
+				{http.MethodGet, "/api/cluster/jobs/j1", http.StatusOK, map[string]any{
+					"uuid": "j1", "state": "failure", "code": 524486, "message": "volume busy, retry",
+				}},
+			})
+
+			assert.True(t, IsVolumeBusyRESTError(tt.call(rs)), "a failed job must be reported")
+		})
+	}
+}
+
+// TestRestClient_SynchronousErrors pins that error codes the drivers act on are recognized when ONTAP answers with
+// the error directly instead of with a failed job.
+func TestRestClient_SynchronousErrors(t *testing.T) {
+	restError := func(code string) map[string]any {
+		return map[string]any{"error": map[string]any{"code": code, "message": "too small, or missing"}}
+	}
+
+	t.Run("missing export policy", func(t *testing.T) {
+		rs := newRESTRouteServer(t, []restRoute{
+			{http.MethodGet, "/api/storage/qtrees", http.StatusOK, restQtreeRecords(1, false)},
+			{
+				http.MethodPatch, "/api/storage/qtrees/qt-vol-uuid/5", http.StatusBadRequest,
+				restError(EXPORT_POLICY_NOT_FOUND),
+			},
+		})
+
+		err := rs.QtreeModifyExportPolicy(ctx, "qt1", "vol1", "policy1")
+
+		assert.True(t, errors.IsNotFoundError(err), "a missing export policy must be a NotFoundError")
+	})
+
+	t.Run("volume size too small", func(t *testing.T) {
+		rs := newRESTRouteServer(t, []restRoute{{
+			http.MethodPost, "/api/storage/volumes", http.StatusBadRequest, restError(FLEXGROUP_VOLUME_SIZE_ERROR_REST),
+		}})
+
+		_, err := rs.VolumeCreate(ctx, "vol1", "aggr1", "1g", "none", "none", "0755", "", "default", "unix",
+			"none", "comment", QosPolicyGroup{}, nil, 0, false, nil)
+
+		assert.True(t, errors.IsInvalidInputError(err), "a size that is too small must be an InvalidInputError")
+	})
+
+	t.Run("volume already deleted", func(t *testing.T) {
+		rs := newRESTRouteServer(t, []restRoute{{
+			http.MethodDelete, "/api/storage/volumes/" + restVolumeUUID, http.StatusNotFound,
+			restError(ENTRY_DOESNT_EXIST),
+		}})
+
+		err := rs.destroyVolumeByUUID(ctx, restVolumeUUID, false)
+
+		assert.True(t, errors.IsNotFoundError(err), "an already deleted volume must be a NotFoundError")
+	})
+
+	t.Run("error without a code", func(t *testing.T) {
+		rs := newRESTRouteServer(t, []restRoute{restVolumeLookup, {
+			http.MethodPatch, "/api/storage/volumes/" + restVolumeUUID, http.StatusInternalServerError,
+			map[string]any{"error": map[string]any{}},
+		}})
+
+		assert.ErrorContains(t, rs.VolumeSetSize(ctx, "vol1", "2g"), "500", "the original error must be kept")
+	})
 }
